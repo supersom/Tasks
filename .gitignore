@@ -1,0 +1,25 @@
+# Environment files with secrets (user-edited)
+.env.input
+# Generated from .env.input by deploy.sh
+.env.apps
+
+# Generated Apps Script files
+apps-script/Code.gs
+apps-script/appsscript.json
+
+# Clasp configuration (contains script ID)
+.clasp.json
+
+# Clasp credentials
+.clasprc.json
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Node
+node_modules/
+
+# OS
+.DS_Store
+Thumbs.db

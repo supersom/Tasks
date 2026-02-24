@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Trip Tasks</title>
+  <style>
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;margin:24px}
+    h1{margin-bottom:8px}
+    .task{display:flex;align-items:center;gap:8px;padding:8px;border:1px solid #e0e0e0;border-radius:6px;margin-bottom:8px}
+    .task.done{opacity:0.6;text-decoration:line-through}
+    .task .title{flex:1}
+    .task.editing{flex-direction:column;align-items:stretch;gap:12px}
+    .task.editing .title{display:none}
+    .task.editing .edit-fields{display:flex;flex-direction:column;gap:8px}
+    .edit-fields input, .edit-fields textarea {width:100%;padding:8px;border:1px solid #ccc;border-radius:4px;font-family:inherit}
+    .edit-fields textarea{resize:vertical;min-height:60px}
+    .edit-controls{display:flex;gap:8px}
+    .edit-controls button{flex:1}
+    .controls{margin-top:12px}
+    button{padding:6px 10px;border-radius:6px;border:1px solid #aaa;background:#fff;cursor:pointer}
+    input,select{padding:6px;border-radius:6px;border:1px solid #ccc}
+    .meta{font-size:0.9em;color:#555}
+    .note{font-size:0.9em;color:#333;background:#f8f8f8;padding:8px;border-radius:6px;margin-bottom:12px}
+  </style>
+</head>
+<body>
+  <h1>Trip Tasks</h1>
+  <div class="note" id="status">Loading...</div>
+
+  <div id="list"></div>
+
+  <p class="note">💡 To reassign a task to someone, they must already have at least one task assigned. First create a placeholder task for them, then reassign.</p>
+
+  <div class="controls">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+      <input id="newTitle" placeholder="Task title" style="flex:2;min-width:200px">
+      <input id="newAssignee" placeholder="Assignee (optional)" style="flex:1;min-width:120px">
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <input id="newNote" placeholder="Note (optional)" style="flex:2;min-width:200px">
+      <input type="date" id="newDate" title="Required by (optional)" style="flex:1;min-width:140px">
+      <button id="addBtn">Add</button>
+      <button id="refreshBtn">Reload</button>
+    </div>
+  </div>
+
+  <script>
+    const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycby01b8xV-SyB4rbFv_gWiq-YkppUl3WD1cx127laj9_KariuRJEX_KTUIjM8UPgU4fXGA/exec';
+    
+    const listEl = document.getElementById('list');
+    const statusEl = document.getElementById('status');
+    const addBtn = document.getElementById('addBtn');
+    const refreshBtn = document.getElementById('refreshBtn');
+    const newTitle = document.getElementById('newTitle');
+    const newAssignee = document.getElementById('newAssignee');
+    const newNote = document.getElementById('newNote');
+    const newDate = document.getElementById('newDate');
+
+    let tasks = [];
+    let token = '';
+    let editingIndex = -1;
+
+    // Helper: remove internal fields before sending to sheet
+    function stripInternal(t){
+      const {__index, __row, ...rest} = t;
+      return rest;
+    }
+
+    // Send JSON request to Apps Script. action: 'append'|'update'|'delete'
+    async function sendRequest(action, payload){
+      try {
+        const body = JSON.stringify(Object.assign({action}, payload));
+        const res = await fetch(`${SCRIPT_URL}?token=${encodeURIComponent(token)}`, {
+          method: 'POST',
+          body
+        });
+        const data = await res.json();
+        if(data && data.success) return true;
+        console.error('sheet error', data);
+        return false;
+      } catch (e) {
+        console.error('network error', e);
+        return false;
+      }
+    }
+    function getToken() {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('token') || '';
+    }
+
+    function updateStatus(msg, isError = false) {
+      statusEl.textContent = msg;
+      statusEl.style.color = isError ? '#d32f2f' : '#333';
+    }
+
+    async function load() {
+      updateStatus('Loading tasks...');
+      try {
+        const res = await fetch(`${SCRIPT_URL}?token=${encodeURIComponent(token)}`, {cache:'no-store'});
+        const data = await res.json();
+        
+        if(data.error) {
+          updateStatus('❌ Error: ' + data.error, true);
+          tasks = [];
+        } else {
+          // attach sheet row id (if provided by the Apps Script as `row` or `__row`)
+          tasks = data
+            .map((t, idx) => ({...t, __index: idx, __row: t.row || t.__row || null}))
+            .filter(t => t.title);
+          updateStatus('✓ Synced with Google Sheet');
+        }
+      } catch (e) {
+        updateStatus('❌ Network error: ' + e.message, true);
+        tasks = [];
+      }
+      render();
+    }
+
+    function render(){
+      listEl.innerHTML = '';
+      if(tasks.length===0){ listEl.innerHTML = '<p>No tasks yet.</p>'; return }
+      tasks.forEach((t, i)=>{
+        const el = document.createElement('div');
+        el.className = 'task' + (t.done? ' done':'') + (editingIndex === i ? ' editing' : '');
+        
+        if(editingIndex === i) {
+          // Edit mode
+          el.innerHTML = `
+            <div style="display:flex;gap:8px;align-items:center">
+              <input type="checkbox" ${t.done? 'checked':''} data-i="${i}" style="margin:0"> 
+              <select data-i="${i}" class="assignee"><option value="">—</option>${assigneeOptions(t.assignee)}</select>
+            </div>
+            <div class="edit-fields">
+              <input type="text" class="edit-title" value="${escapeHtml(t.title)}" placeholder="Task title">
+              <textarea class="edit-note" placeholder="Notes (optional)">${escapeHtml(t.note || '')}</textarea>
+              <input type="date" class="edit-date" value="${t.actionDate || ''}" placeholder="Action date (optional)">
+            </div>
+            <div class="edit-controls">
+              <button class="save">Save</button>
+              <button class="cancel">Cancel</button>
+            </div>
+          `;
+        } else {
+          // Normal mode
+          const metaParts = [];
+          if(t.note) metaParts.push(escapeHtml(t.note));
+          if(t.actionDate) metaParts.push('📅 ' + escapeHtml(formatDate(t.actionDate)));
+          el.innerHTML = `
+            <input type="checkbox" ${t.done? 'checked':''} data-i="${i}">
+            <div class="title">${escapeHtml(t.title)}<div class="meta">${metaParts.join(' · ')}</div></div>
+            <select data-i="${i}" class="assignee"><option value="">—</option>${assigneeOptions(t.assignee)}</select>
+            <button data-i="${i}" class="edit">Edit</button>
+            <button data-i="${i}" class="del">Delete</button>
+          `;
+        }
+        
+        listEl.appendChild(el);
+      });
+      attachEvents();
+    }
+
+    function assigneeOptions(current){
+      const names = Array.from(new Set(tasks.map(t=>t.assignee).filter(Boolean))).filter(Boolean);
+      return names.map(n=>`<option value="${escapeHtml(n)}" ${n===current? 'selected':''}>${escapeHtml(n)}</option>`).join('')
+    }
+
+    function attachEvents(){
+      listEl.querySelectorAll('input[type=checkbox]').forEach(cb=>cb.addEventListener('change', async e=>{
+        const i = e.target.dataset.i;
+        tasks[i].done = e.target.checked;
+        render();
+        // persist change
+        const ok = tasks[i].__row ? await sendRequest('update', {row: tasks[i].__row, ...stripInternal(tasks[i])}) : await sendRequest('append', stripInternal(tasks[i]));
+        updateStatus(ok ? '✓ Updated (sheet)' : '❌ Update failed', !ok);
+      }));
+      listEl.querySelectorAll('.edit').forEach(btn=>btn.addEventListener('click', e=>{
+        editingIndex = parseInt(e.target.dataset.i); render();
+      }));
+      listEl.querySelectorAll('.del').forEach(btn=>btn.addEventListener('click', async e=>{
+        const i = e.target.dataset.i;
+        const row = tasks[i].__row;
+        // remove locally first for snappy UI
+        const removed = tasks.splice(i,1);
+        editingIndex = -1; render();
+        if(row) {
+          const ok = await sendRequest('delete', {row});
+          updateStatus(ok ? '✓ Deleted (sheet)' : '❌ Delete failed', !ok);
+        } else {
+          updateStatus('✓ Deleted');
+        }
+      }));
+      listEl.querySelectorAll('.assignee').forEach(s=>s.addEventListener('change', async e=>{
+        const i = e.target.dataset.i; tasks[i].assignee = e.target.value; render();
+        const ok = tasks[i].__row ? await sendRequest('update', {row: tasks[i].__row, ...stripInternal(tasks[i])}) : await sendRequest('append', stripInternal(tasks[i]));
+        updateStatus(ok ? '✓ Updated assignee (sheet)' : '❌ Update failed', !ok);
+      }));
+      listEl.querySelectorAll('.save').forEach(btn=>btn.addEventListener('click', async e=>{
+        const task = tasks[editingIndex];
+        const newTitle = listEl.querySelector('.edit-title').value.trim();
+        const newNote = listEl.querySelector('.edit-note').value.trim();
+        const newDate = listEl.querySelector('.edit-date').value;
+        const assignee = listEl.querySelector('.assignee') ? listEl.querySelector('.assignee').value : task.assignee || '';
+
+        if(!newTitle) { alert('Title cannot be empty'); return; }
+
+        // update local copy
+        task.title = newTitle;
+        task.note = newNote;
+        task.actionDate = newDate;
+        task.assignee = assignee;
+
+        // persist
+        if (task.__row) {
+          const ok = await sendRequest('update', {row: task.__row, ...stripInternal(task)});
+          updateStatus(ok ? '✓ Task updated (sheet)' : '❌ Update failed', !ok);
+        } else {
+          const ok = await sendRequest('append', stripInternal(task));
+          updateStatus(ok ? '✓ Task added to sheet' : '❌ Append failed', !ok);
+        }
+
+        editingIndex = -1; render();
+      }));
+      listEl.querySelectorAll('.cancel').forEach(btn=>btn.addEventListener('click', e=>{
+        editingIndex = -1; render();
+      }));
+    }
+
+    addBtn.addEventListener('click', async ()=>{
+      const title = newTitle.value.trim(); 
+      if(!title) return;
+      
+      const newTask = {
+        title,
+        assignee: newAssignee.value.trim() || '',
+        done: false,
+        note: newNote.value.trim() || '',
+        actionDate: newDate.value || ''
+      };
+
+      try {
+        const ok = await sendRequest('append', newTask);
+        if (ok) {
+          newTitle.value='';
+          newAssignee.value='';
+          newNote.value='';
+          newDate.value='';
+          updateStatus('✓ Task added');
+          load(); // reload to get fresh data from sheet
+        } else {
+          updateStatus('❌ Error adding task', true);
+        }
+      } catch (e) {
+        updateStatus('❌ Error: ' + e.message, true);
+      }
+    });
+
+    refreshBtn.addEventListener('click', ()=>load());
+
+    function escapeHtml(s){
+      return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    }
+
+    function formatDate(d){
+      if(!d) return '';
+      const dt = new Date(d + 'T00:00:00');
+      return dt.toLocaleDateString(undefined, {month:'short', day:'numeric'});
+    }
+
+    // initial load
+    token = getToken();
+    if(!token) {
+      updateStatus('❌ Missing token in URL. Share this page with ?token=YOUR_TOKEN', true);
+    } else {
+      load();
+    }
+  </script>
+</body>
+</html>

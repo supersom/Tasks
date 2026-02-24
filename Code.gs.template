@@ -1,0 +1,83 @@
+// Google Apps Script for Trip Tasks
+// This file is auto-generated from Code.js.template
+// DO NOT EDIT Code.js directly - edit Code.js.template instead
+// Configuration is injected from .env.apps during deployment
+
+// Configuration
+const SHEET_ID = 'PLACEHOLDER_SHEET_ID';
+const VALID_TOKEN = 'PLACEHOLDER_VALID_TOKEN';
+const SHEET_NAME = 'PLACEHOLDER_SHEET_NAME';
+
+function doGet(e) {
+  const token = e.parameter.token;
+  if (!token || token !== VALID_TOKEN) {
+    return ContentService.createTextOutput(JSON.stringify({error:'Invalid token'})).setMimeType(ContentService.MimeType.JSON);
+  }
+  const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName(SHEET_NAME);
+  const data = sheet.getDataRange().getValues();
+  if (!data || data.length < 1) return ContentService.createTextOutput(JSON.stringify([])).setMimeType(ContentService.MimeType.JSON);
+
+  const headers = data[0];
+  const tasks = [];
+  for (let i = 1; i < data.length; i++) {
+    if (!data[i][0]) continue;
+    const rowObj = {};
+    for (let j = 0; j < headers.length; j++) {
+      const key = headers[j];
+      let value = data[i][j];
+      if (key === 'done') value = value === true || value === 'TRUE' || value === 1 || value === 'yes';
+      rowObj[key] = value || '';
+    }
+    // include sheet row number so client can update/delete
+    rowObj.row = i + 1;
+    tasks.push(rowObj);
+  }
+  return ContentService.createTextOutput(JSON.stringify(tasks)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  const token = e.parameter.token;
+  if (!token || token !== VALID_TOKEN) {
+    return ContentService.createTextOutput(JSON.stringify({error:'Invalid token'})).setMimeType(ContentService.MimeType.JSON);
+  }
+
+  let payload = {};
+  if (e.postData && e.postData.contents) {
+    try { payload = JSON.parse(e.postData.contents); } catch(err){ payload = {}; }
+  } else {
+    // fallback from form params
+    payload = {
+      action: e.parameter.action,
+      title: e.parameter.title,
+      assignee: e.parameter.assignee,
+      done: e.parameter.done === 'true',
+      note: e.parameter.note,
+      actionDate: e.parameter.actionDate,
+      row: e.parameter.row ? Number(e.parameter.row) : null
+    };
+  }
+
+  const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName(SHEET_NAME);
+  const headers = sheet.getRange(1,1,1,sheet.getLastColumn()).getValues()[0];
+
+  try {
+    if (payload.action === 'append') {
+      // map headers order
+      const row = headers.map(h => payload[h] || '');
+      sheet.appendRow(row);
+      return ContentService.createTextOutput(JSON.stringify({success:true})).setMimeType(ContentService.MimeType.JSON);
+    } else if (payload.action === 'update' && payload.row) {
+      const rowIndex = Number(payload.row);
+      const rowValues = headers.map(h => payload[h] || '');
+      sheet.getRange(rowIndex, 1, 1, rowValues.length).setValues([rowValues]);
+      return ContentService.createTextOutput(JSON.stringify({success:true})).setMimeType(ContentService.MimeType.JSON);
+    } else if (payload.action === 'delete' && payload.row) {
+      sheet.deleteRow(Number(payload.row));
+      return ContentService.createTextOutput(JSON.stringify({success:true})).setMimeType(ContentService.MimeType.JSON);
+    } else {
+      return ContentService.createTextOutput(JSON.stringify({error:'Unknown action or missing row'})).setMimeType(ContentService.MimeType.JSON);
+    }
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({error: err.toString()})).setMimeType(ContentService.MimeType.JSON);
+  }
+}
